@@ -1,0 +1,5 @@
+Package {
+    name: "btc_war"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["battle_step"] }
+}

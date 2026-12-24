@@ -1,0 +1,449 @@
+namespace btc_war
+
+// The whole battle lives in buffers owned by the host, so the same memory is
+// simulated here and uploaded to the GPU without a copy.
+//
+// Street axes: x runs along the street (x is price), y is up, z is across.
+// BUY holds the low side and pushes toward +x; SELL holds the high side.
+
+// Unit record: 16 floats, read by the vertex shader as four vec4.
+pub const UNIT: u64 = 16
+const X: u64 = 0
+const Y: u64 = 1
+const Z: u64 = 2
+const YAW: u64 = 3
+const STATE: u64 = 4
+const PHASE: u64 = 5
+const T: u64 = 6
+const SCALE: u64 = 7
+const SIDE: u64 = 8
+const SEED: u64 = 9
+const HP: u64 = 10
+const SPEED: u64 = 11
+const VX: u64 = 12
+const VZ: u64 = 13
+const STRUCK: u64 = 14
+const COOLDOWN: u64 = 15
+
+pub const FREE: f32 = 0.0
+pub const MARCH: f32 = 1.0
+pub const STRIKE: f32 = 2.0
+pub const DOWN: f32 = 3.0
+pub const FLEE: f32 = 4.0
+pub const THROW: f32 = 5.0
+
+// Particle record: x y z kind, vx vy vz life.
+const PART: u64 = 8
+const DUST: f32 = 1.0
+const STONE: f32 = 2.0
+const SANDAL: f32 = 3.0
+const WORD: f32 = 4.0
+
+// Shared parameters, g[..].
+pub const G_TIME: u64 = 0
+pub const G_FRONT: u64 = 1
+pub const G_FRONT_V: u64 = 2
+pub const G_WANT_BUY: u64 = 3
+pub const G_WANT_SELL: u64 = 4
+pub const G_RAGE_BUY: u64 = 5
+pub const G_RAGE_SELL: u64 = 6
+pub const G_WHALE_BUY: u64 = 7
+pub const G_WHALE_SELL: u64 = 8
+pub const G_ALIVE_BUY: u64 = 9
+pub const G_ALIVE_SELL: u64 = 10
+pub const G_HITS: u64 = 11
+pub const G_FALLS: u64 = 12
+pub const G_WORDS: u64 = 13
+pub const G_LEN: u64 = 16
+
+// Grid: cells[0] is the RNG state, cells[1] the particle cursor, then one list
+// head per cell, then one `next` link per unit. Links hold index + 1.
+const COLS: u64 = 80
+const ROWS: u64 = 14
+const HEADS: u64 = 2
+const NEXT: u64 = 1122
+const CELL: f32 = 1.2
+const SPAN: f32 = 48.0
+const HALF_WIDTH: f32 = 6.6
+
+fn random(mut cells: [u32]) -> f32 {
+    let s = cells[0]
+    s = s ^ (s << 13)
+    s = s ^ (s >> 17)
+    s = s ^ (s << 5)
+    cells[0] = s
+    (s >> 8).to_f32() / 16777216.0
+}
+
+fn col_of(x: f32, front: f32) -> u64 {
+    std.f32.clamp((x - front + SPAN) / CELL, 0.0, 79.0).to_u64()
+}
+
+fn row_of(z: f32) -> u64 {
+    std.f32.clamp((z + 8.4) / CELL, 0.0, 13.0).to_u64()
+}
+
+// The line both sides fight along. It bends so the clash never looks ruled.
+fn front_at(z: f32, front: f32, time: f32) -> f32 {
+    front + std.f32.sin(z * 0.62 + time * 0.35) * 0.9 + std.f32.sin(z * 1.7 - time * 0.5) * 0.35
+}
+
+fn turn(from: f32, to: f32, k: f32) -> f32 {
+    let d = std.f32.rem_euclid(to - from + std.f32.PI, std.f32.TAU) - std.f32.PI
+    from + d * std.f32.min(1.0, k)
+}
+
+fn emit(mut parts: [f32], mut cells: [u32], kind: f32, x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32) {
+    let count = parts.len() / PART
+    if count == 0 { return }
+    let at = cells[1].to_u64() % count
+    cells[1] = ((at + 1) % count).to_u32()
+    let o = at * PART
+    parts[o] = x
+    parts[o + 1] = y
+    parts[o + 2] = z
+    parts[o + 3] = kind
+    parts[o + 4] = vx
+    parts[o + 5] = vy
+    parts[o + 6] = vz
+    parts[o + 7] = 1.0
+}
+
+fn hurt(mut units: [f32], mut parts: [f32], mut cells: [u32], mut g: [f32], j: u64, damage: f32, push: f32) {
+    let o = j * UNIT
+    g[G_HITS] += 1.0
+    units[o + HP] -= damage / units[o + SCALE]
+    units[o + VX] += push / units[o + SCALE]
+    let x = units[o + X]
+    let y = units[o + SCALE] * 1.5
+    let z = units[o + Z]
+    if units[o + HP] <= 0.0 {
+        g[G_FALLS] += 1.0
+        units[o + STATE] = DOWN
+        units[o + T] = 0.0
+        units[o + VX] = push * 1.6
+        for _ in 0..4 {
+            let a = random(mut cells) - 0.5
+            let b = random(mut cells) - 0.5
+            emit(mut parts, mut cells, DUST, x + a, 0.3, z + b, a * 2.0 + push * 0.4, 0.9, b * 2.0)
+        }
+        // Every ninth fall earns a word, taking turns, so they never pile up.
+        g[G_WORDS] += 1.0
+        if std.f32.rem_euclid(g[G_WORDS], 9.0) == 0.0 {
+            let word = WORD + std.f32.rem_euclid(g[G_WORDS] / 9.0, 4.0)
+            emit(mut parts, mut cells, word, x, y + 0.6, z, 0.0, 1.5, 0.0)
+        }
+    } else if random(mut cells) < 0.5 {
+        emit(mut parts, mut cells, DUST, x, y * 0.8, z, push * 0.5, 0.8, 0.0)
+    }
+}
+
+fn spawn(mut units: [f32], mut cells: [u32], front: f32, side: f32, scale: f32, back: f32) -> bool {
+    let n = units.len() / UNIT
+    for i in 0..n {
+        let o = i * UNIT
+        if units[o + STATE] == FREE {
+            units[o + X] = front - side * back
+            units[o + Y] = 0.0
+            units[o + Z] = (random(mut cells) * 2.0 - 1.0) * (HALF_WIDTH - scale * 0.4)
+            units[o + YAW] = if side > 0.0 { 0.0 } else { std.f32.PI }
+            units[o + STATE] = MARCH
+            units[o + PHASE] = random(mut cells) * 6.0
+            units[o + T] = 0.0
+            units[o + SCALE] = scale
+            units[o + SIDE] = side
+            units[o + SEED] = random(mut cells)
+            units[o + HP] = scale * scale
+            units[o + SPEED] = 0.0
+            units[o + VX] = side * 3.0
+            units[o + VZ] = 0.0
+            units[o + STRUCK] = 0.0
+            units[o + COOLDOWN] = random(mut cells) * 3.0
+            return true
+        }
+    }
+    false
+}
+
+fn recruit(mut units: [f32], mut cells: [u32], front: f32, side: f32, missing: f32, dt: f32) {
+    if missing < 1.0 { return }
+    let due = std.f32.min(6.0, missing * dt * 1.2 + random(mut cells)).to_u64()
+    for _ in 0..due {
+        let scale = 0.92 + random(mut cells) * 0.18
+        let back = 24.0 + random(mut cells) * 14.0
+        if !spawn(mut units, mut cells, front, side, scale, back) { return }
+    }
+}
+
+fn fighting(state: f32) -> bool {
+    state == MARCH || state == STRIKE || state == THROW
+}
+
+fn rebuild_grid(units: [f32], mut cells: [u32], front: f32) {
+    for c in HEADS..NEXT { cells[c] = 0 }
+    let n = units.len() / UNIT
+    for i in 0..n {
+        let o = i * UNIT
+        if fighting(units[o + STATE]) {
+            let c = HEADS + row_of(units[o + Z]) * COLS + col_of(units[o + X], front)
+            cells[NEXT + i] = cells[c]
+            cells[c] = (i + 1).to_u32()
+        }
+    }
+}
+
+fn step_fighter(mut units: [f32], mut parts: [f32], mut cells: [u32], mut g: [f32], i: u64, dt: f32) {
+    let o = i * UNIT
+    let front = g[G_FRONT]
+    let time = g[G_TIME]
+    let side = units[o + SIDE]
+    let rage = if side > 0.0 { g[G_RAGE_BUY] } else { g[G_RAGE_SELL] }
+    let x = units[o + X]
+    let z = units[o + Z]
+    let scale = units[o + SCALE]
+    let seed = units[o + SEED]
+
+    // Look at the neighbouring cells once: spacing, queueing and nearest enemy.
+    let push_x: f32 = 0.0
+    let push_z: f32 = 0.0
+    let blocked = false
+    let foe: u64 = 0
+    let foe_d: f32 = 99.0
+    let reach: u64 = if scale > 1.5 { 2 } else { 1 }
+    let c = col_of(x, front)
+    let r = row_of(z)
+    let c0 = if c > reach { c - reach } else { 0 }
+    let c1 = std.num.min(c + reach, COLS - 1)
+    let r0 = if r > reach { r - reach } else { 0 }
+    let r1 = std.num.min(r + reach, ROWS - 1)
+    for rr in r0..=r1 {
+        for cc in c0..=c1 {
+            let link = cells[HEADS + rr * COLS + cc]
+            while link != 0 {
+                let j = link.to_u64() - 1
+                link = cells[NEXT + j]
+                if j != i {
+                    let p = j * UNIT
+                    let dx = units[p + X] - x
+                    let dz = units[p + Z] - z
+                    let d = (dx * dx + dz * dz).sqrt() + 0.001
+                    let room = (scale + units[p + SCALE]) * 0.44
+                    if units[p + SIDE] == side {
+                        if d < room {
+                            let k = (room - d) / d * 5.0
+                            push_x -= dx * k
+                            push_z -= dz * k
+                        }
+                        if dx * side > 0.15 && dz.abs() < 0.5 && d < room * 1.25 { blocked = true }
+                    } else if fighting(units[p + STATE]) {
+                        let gap = d - room
+                        if gap < foe_d {
+                            foe_d = gap
+                            foe = j + 1
+                        }
+                        if d < room {
+                            push_x -= dx / d * 2.0
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Hold a place just behind the line; the back rows queue up behind it.
+    let line = front_at(z, front, time) - side * (0.45 + scale * 0.25 + seed * 0.5)
+    let behind = (line - x) * side
+    let want = std.f32.clamp(behind * 1.6, -5.0, 3.6 + seed * 1.6 + rage)
+    if blocked && want > 0.0 { want = want * 0.06 }
+    let vx = want * side + push_x
+    if behind < 34.0 { vx += g[G_FRONT_V] }
+    let vz = push_z
+    if z > HALF_WIDTH { vz -= (z - HALF_WIDTH) * 6.0 }
+    if z < -HALF_WIDTH { vz -= (z + HALF_WIDTH) * 6.0 }
+
+    let state = units[o + STATE]
+    let facing = if side > 0.0 { 0.0 } else { std.f32.PI }
+    let turn_rate: f32 = 7.0
+    if foe != 0 && foe_d < 1.1 {
+        let p = (foe - 1) * UNIT
+        // Yaw turns +x toward -z, matching the renderer's rotation about y.
+        facing = std.f32.atan2(z - units[p + Z], units[p + X] - x)
+        vz += (units[p + Z] - z) * 0.8
+        turn_rate = 12.0
+    } else if (units[o + VX] * side) < -1.8 {
+        // Losing ground quickly: turn and run instead of backpedalling.
+        facing = std.f32.PI - facing
+    }
+
+    units[o + COOLDOWN] -= dt * (1.0 + rage)
+    if state == MARCH && units[o + COOLDOWN] <= 0.0 {
+        if foe != 0 && foe_d < 0.75 {
+            units[o + STATE] = STRIKE
+            units[o + T] = 0.0
+            units[o + STRUCK] = 0.0
+        } else if behind > 2.5 && behind < 15.0 && scale < 1.5 {
+            units[o + STATE] = THROW
+            units[o + T] = 0.0
+            units[o + STRUCK] = 0.0
+        }
+    }
+    if state == STRIKE || state == THROW {
+        let t = units[o + T] + dt * (1.7 + rage * 0.9) / scale.sqrt()
+        units[o + T] = t
+        if t > 0.5 && units[o + STRUCK] == 0.0 {
+            units[o + STRUCK] = 1.0
+            if state == STRIKE {
+                if foe != 0 && foe_d < 1.1 {
+                    let damage = (0.16 + rage * 0.34) * scale
+                    hurt(mut units, mut parts, mut cells, mut g, foe - 1, damage, side * (1.4 + rage) * scale)
+                }
+            } else {
+                let far = behind + 1.0 + random(mut cells) * 5.0
+                let kind = if seed < 0.5 { STONE } else { SANDAL }
+                // The fraction remembers who threw it.
+                let owner = if side > 0.0 { 0.25 } else { 0.5 }
+                let flight: f32 = 1.1
+                let drift = random(mut cells) * 2.0 - 1.0
+                emit(mut parts, mut cells, kind + owner, x, 1.9, z, side * far / flight, 4.6, drift)
+            }
+        }
+        if t >= 1.0 {
+            units[o + STATE] = MARCH
+            units[o + T] = 0.0
+            units[o + COOLDOWN] = if state == THROW { 4.0 + random(mut cells) * 14.0 } else { random(mut cells) * 0.5 }
+        }
+    }
+
+    let k = std.f32.min(1.0, dt * 7.0)
+    units[o + VX] += (vx - units[o + VX]) * k
+    units[o + VZ] += (vz - units[o + VZ]) * k
+    move_unit(mut units, o, facing, turn_rate, dt)
+}
+
+fn move_unit(mut units: [f32], o: u64, facing: f32, turn_rate: f32, dt: f32) {
+    let vx = units[o + VX]
+    let vz = units[o + VZ]
+    units[o + X] += vx * dt
+    units[o + Z] += vz * dt
+    let speed = (vx * vx + vz * vz).sqrt()
+    units[o + SPEED] += (speed - units[o + SPEED]) * std.f32.min(1.0, dt * 8.0)
+    units[o + PHASE] += dt * (1.4 + units[o + SPEED] * 2.3) / units[o + SCALE]
+    units[o + YAW] = turn(units[o + YAW], facing, dt * turn_rate)
+}
+
+fn step_parts(mut units: [f32], mut parts: [f32], mut cells: [u32], mut g: [f32], dt: f32) {
+    let count = parts.len() / PART
+    for i in 0..count {
+        let o = i * PART
+        let kind = parts[o + 3]
+        if kind != 0.0 {
+            parts[o] += parts[o + 4] * dt
+            parts[o + 1] += parts[o + 5] * dt
+            parts[o + 2] += parts[o + 6] * dt
+            if kind < STONE {
+                parts[o + 7] -= dt * 1.3
+                parts[o + 4] *= 1.0 - std.f32.min(1.0, dt * 2.0)
+            } else if kind >= WORD {
+                parts[o + 7] -= dt * 1.1
+            } else {
+                parts[o + 5] -= 9.8 * dt
+                if parts[o + 1] < 1.3 && parts[o + 5] < 0.0 { land(mut units, mut parts, mut cells, mut g, o) }
+            }
+            if parts[o + 7] <= 0.0 { parts[o + 3] = 0.0 }
+        }
+    }
+}
+
+// A stone or sandal at head height hits whoever stands there, else the road.
+fn land(mut units: [f32], mut parts: [f32], mut cells: [u32], mut g: [f32], o: u64) {
+    let kind = parts[o + 3]
+    let side: f32 = if kind - kind.floor() < 0.4 { 1.0 } else { -1.0 }
+    let x = parts[o]
+    let z = parts[o + 2]
+    let link = cells[HEADS + row_of(z) * COLS + col_of(x, g[G_FRONT])]
+    while link != 0 {
+        let j = link.to_u64() - 1
+        link = cells[NEXT + j]
+        let p = j * UNIT
+        let dx = units[p + X] - x
+        let dz = units[p + Z] - z
+        if units[p + SIDE] != side && fighting(units[p + STATE]) && dx * dx + dz * dz < 0.3 {
+            hurt(mut units, mut parts, mut cells, mut g, j, 0.45, side * 1.2)
+            parts[o + 3] = 0.0
+            return
+        }
+    }
+    if parts[o + 1] < 0.08 {
+        parts[o + 1] = 0.08
+        parts[o + 3] = 0.0
+        emit(mut parts, mut cells, DUST, x, 0.15, z, 0.0, 0.5, 0.0)
+    }
+}
+
+@export("battle_step")
+pub fn battle_step(mut units: [f32], mut parts: [f32], mut cells: [u32], mut g: [f32], dt: f32) {
+    step(mut units, mut parts, mut cells, mut g, dt)
+}
+
+pub fn step(mut units: [f32], mut parts: [f32], mut cells: [u32], mut g: [f32], dt: f32) {
+    let n = units.len() / UNIT
+    if g.len() < G_LEN || cells.len() < NEXT + n { return }
+    if cells[0] == 0 { cells[0] = 2463534242 }
+    g[G_TIME] += dt
+    g[G_HITS] = 0.0
+    g[G_FALLS] = 0.0
+    let front = g[G_FRONT]
+
+    let buy: f32 = 0.0
+    let sell: f32 = 0.0
+    for i in 0..n {
+        let o = i * UNIT
+        if fighting(units[o + STATE]) {
+            if units[o + SIDE] > 0.0 { buy += 1.0 } else { sell += 1.0 }
+        }
+    }
+    g[G_ALIVE_BUY] = buy
+    g[G_ALIVE_SELL] = sell
+
+    recruit(mut units, mut cells, front, 1.0, g[G_WANT_BUY] - buy, dt)
+    recruit(mut units, mut cells, front, -1.0, g[G_WANT_SELL] - sell, dt)
+    if g[G_WHALE_BUY] >= 1.0 && spawn(mut units, mut cells, front, 1.0, 2.5, 13.0) { g[G_WHALE_BUY] -= 1.0 }
+    if g[G_WHALE_SELL] >= 1.0 && spawn(mut units, mut cells, front, -1.0, 2.5, 13.0) { g[G_WHALE_SELL] -= 1.0 }
+
+    rebuild_grid(units, mut cells, front)
+
+    // Volume left the window: the back rows go home first.
+    let leave_buy = std.f32.max(0.0, buy - g[G_WANT_BUY] - 2.0) / std.f32.max(1.0, buy)
+    let leave_sell = std.f32.max(0.0, sell - g[G_WANT_SELL] - 2.0) / std.f32.max(1.0, sell)
+    for i in 0..n {
+        let o = i * UNIT
+        let state = units[o + STATE]
+        if fighting(state) {
+            let side = units[o + SIDE]
+            let depth = (front - units[o + X]) * side
+            let leave = if side > 0.0 { leave_buy } else { leave_sell }
+            if depth.abs() > 56.0 {
+                units[o + STATE] = FREE
+            } else if leave > 0.0 && depth > 3.0 && random(mut cells) < leave * depth * dt * 0.16 {
+                units[o + STATE] = FLEE
+            } else {
+                step_fighter(mut units, mut parts, mut cells, mut g, i, dt)
+            }
+        } else if state == FLEE {
+            let side = units[o + SIDE]
+            units[o + VX] += (-side * (4.5 + units[o + SEED] * 2.0) - units[o + VX]) * std.f32.min(1.0, dt * 4.0)
+            units[o + VZ] *= 1.0 - std.f32.min(1.0, dt * 3.0)
+            move_unit(mut units, o, if side > 0.0 { std.f32.PI } else { 0.0 }, 8.0, dt)
+            if (front - units[o + X]) * side > 40.0 { units[o + STATE] = FREE }
+        } else if state == DOWN {
+            units[o + T] += dt / 3.0
+            let drag = 1.0 - std.f32.min(1.0, dt * 3.5)
+            units[o + VX] *= drag
+            units[o + VZ] *= drag
+            units[o + X] += units[o + VX] * dt
+            units[o + Z] += units[o + VZ] * dt
+            if units[o + T] >= 1.0 { units[o + STATE] = FREE }
+        }
+    }
+    step_parts(mut units, mut parts, mut cells, mut g, dt)
+}
