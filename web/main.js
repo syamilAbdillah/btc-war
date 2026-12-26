@@ -1,6 +1,7 @@
 import { createFeed, WINDOW } from './feed.js'
 import { createRenderer } from './render.js'
 import { createSound } from './sound.js'
+import { createPacer } from './pace.js'
 
 const UNITS = 1200, PARTS = 384, CELLS = 1122 + UNITS
 // Indexes into the shared parameters; battle.blood owns the layout.
@@ -42,7 +43,7 @@ async function start() {
 
   // Price to street position, fixed once the first history arrives.
   let origin = 0, usdPerUnit = 1, tickUsd = 10, placed = false
-  let front = 0, frontV = 0, cameraX = 0, shake = 0
+  let front = 0, frontV = 0, cameraX = 0, shake = 0, warming = 0
   let buyHeat = 0, sellHeat = 0, whaleSize = 1, wasReady = false
   const xOf = price => (price - origin) / usdPerUnit
 
@@ -131,9 +132,11 @@ async function start() {
     $('sound').textContent = on ? 'Matikan suara' : 'Nyalakan suara'
   }
 
+  const due = createPacer(), nobody = new Float32Array(UNITS * 16)
   let before = performance.now(), quality = 1, pace = 1 / 60, wait = 20, patience = 20
   function frame(now) {
     requestAnimationFrame(frame)
+    if (!due(now)) return
     const real = (now - before) / 1000, dt = Math.min(0.05, real)
     before = now
     const g = battle.g
@@ -154,7 +157,7 @@ async function start() {
         // Arrive mid-brawl instead of on an empty street.
         wasReady = true
         hud()
-        for (let i = 0; i < 280; i++) battle.step(0.05)
+        warming = 280
       }
     }
     // Heat is recent taker volume; it sets how hard each side swings.
@@ -165,7 +168,11 @@ async function start() {
     g[G.frontV] = Math.max(-6, Math.min(6, frontV))
     g[G.rageBuy] = 1 - Math.exp(-buyHeat / normal * 0.35)
     g[G.rageSell] = 1 - Math.exp(-sellHeat / normal * 0.35)
-    battle.step(dt)
+    if (warming) {
+      // Fast-forward a few milliseconds at a time, so the page never freezes.
+      const until = performance.now() + 6
+      while (warming && performance.now() < until) { battle.step(0.05); warming-- }
+    } else battle.step(dt)
 
     cameraX += (front - cameraX) * (1 - Math.exp(-dt / 2.6))
     yaw += (yawTo - yaw) * Math.min(1, dt * 8)
@@ -189,7 +196,7 @@ async function start() {
 
     const first = Math.ceil(origin / tickUsd) * tickUsd
     renderer?.draw({
-      units: battle.units, parts: battle.parts, front, time: now / 1000, simTime: g[G.time], shake, yaw, zoom, cameraX,
+      units: warming ? nobody : battle.units, parts: battle.parts, front, time: now / 1000, simTime: g[G.time], shake, yaw, zoom, cameraX,
       hasPrice: placed, ago: placed ? xOf(feed.priceAgo(300)) : 0,
       tick: { gap: tickUsd / usdPerUnit, x0: xOf(first), text: k => '$' + number(first + k * tickUsd, 0) },
     })

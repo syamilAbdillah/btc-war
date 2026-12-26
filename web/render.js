@@ -22,7 +22,7 @@ const PARTS = ['body0', 'body1', 'hat1', 'hat2', 'hat3', 'hat4', 'arm4', 'arm5',
 const fract = x => x - Math.floor(x)
 
 export function createRenderer(canvas, unitCount, partCount) {
-  const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' })
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' })
   if (!gl) return null
   // Start every compile before asking about any, so the driver can run them in parallel.
   const programs = {}
@@ -171,13 +171,34 @@ export function createRenderer(canvas, unitCount, partCount) {
     for (const k of PARTS) if (!shadow || !k.startsWith('body')) run(k, lists[k].at, lists[k].n)
   }
 
+  // Two samples per pixel look like the browser's usual four and cost far less,
+  // but only an offscreen target lets us choose.
+  const samples = Math.min(2, gl.getParameter(gl.MAX_SAMPLES))
+  const scene = gl.createFramebuffer(), stores = [[gl.RGB8, gl.COLOR_ATTACHMENT0], [gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT]].map(([format, at]) => ({ format, at, store: gl.createRenderbuffer() }))
+  let sized = false
+  function resize(w, h) {
+    canvas.width = w; canvas.height = h; sized = true
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene)
+    for (const { format, at, store } of stores) {
+      gl.bindRenderbuffer(gl.RENDERBUFFER, store)
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h)
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, store)
+    }
+  }
+  function present(w, h) {
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null)
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST)
+    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT])
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  }
+
   let quality = 1
   const marks = new Float32Array(16)
   function draw(view) {
     const { units, parts, front, time, tick, ago, shake, yaw, zoom, cameraX, hasPrice } = view
     const ratio = Math.min(devicePixelRatio || 1, 1.5) * quality
     const w = Math.max(1, Math.round(canvas.clientWidth * ratio)), h = Math.max(1, Math.round(canvas.clientHeight * ratio))
-    if (canvas.width !== w || canvas.height !== h) canvas.width = w, canvas.height = h
+    if (canvas.width !== w || canvas.height !== h || !sized) resize(w, h)
     const aspect = w / h, lens = Math.tan(FOV / 2)
     const distance = Math.min(56, Math.max(27, 8 / (lens * aspect))) * zoom
     // Portrait screens look down more steeply, so the street fills the height.
@@ -231,7 +252,7 @@ export function createRenderer(canvas, unitCount, partCount) {
     houses(use('solidShadow', sunVP))
     use('flagShadow', sunVP); flags()
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene); gl.viewport(0, 0, w, h); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     gl.enable(gl.CULL_FACE)
     use('fighter', vp); crowd(false)
     gl.disable(gl.CULL_FACE)
@@ -277,6 +298,7 @@ export function createRenderer(canvas, unitCount, partCount) {
     gl.bindVertexArray(spriteVAO); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, partCount)
     if (hasPrice) { use('haze', vp); gl.bindVertexArray(emptyVAO); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 26) }
     gl.depthMask(true)
+    present(w, h)
   }
   return { draw, setQuality: q => { quality = q } }
 }
