@@ -2,7 +2,7 @@ import { createFeed, WINDOW } from './feed.js'
 import { createRenderer } from './render.js'
 import { createSound } from './sound.js'
 
-const UNITS = 1000, PARTS = 384, CELLS = 1122 + UNITS
+const UNITS = 1200, PARTS = 384, CELLS = 1122 + UNITS
 // Indexes into the shared parameters; battle.blood owns the layout.
 const G = { time: 0, front: 1, frontV: 2, wantBuy: 3, wantSell: 4, rageBuy: 5, rageSell: 6, whaleBuy: 7, whaleSell: 8, aliveBuy: 9, aliveSell: 10, hits: 11 }
 const TYPICAL_ARMY = 520, MAX_ARMY = 880
@@ -131,7 +131,7 @@ async function start() {
     $('sound').textContent = on ? 'Matikan suara' : 'Nyalakan suara'
   }
 
-  let before = performance.now(), slow = 0, quality = 1
+  let before = performance.now(), quality = 1, pace = 1 / 60, wait = 20, patience = 20
   function frame(now) {
     requestAnimationFrame(frame)
     const real = (now - before) / 1000, dt = Math.min(0.05, real)
@@ -154,7 +154,7 @@ async function start() {
         // Arrive mid-brawl instead of on an empty street.
         wasReady = true
         hud()
-        for (let i = 0; i < 420; i++) battle.step(1 / 30)
+        for (let i = 0; i < 280; i++) battle.step(0.05)
       }
     }
     // Heat is recent taker volume; it sets how hard each side swings.
@@ -172,10 +172,20 @@ async function start() {
     shake *= Math.exp(-dt * 4)
     sound.frame((g[G.aliveBuy] + g[G.aliveSell]) / MAX_ARMY * (0.4 + 0.6 * Math.max(g[G.rageBuy], g[G.rageSell])), g[G.hits])
 
-    // Drop resolution on slow GPUs, once per second at most.
-    if (real < 0.5) slow += real > 0.03 ? 1 : -1
-    if (slow < 0) slow = 0
-    if (slow > 45 && quality > 0.5) { slow = 0; quality -= 0.17; renderer?.setQuality(quality) }
+    // Trade resolution for frame rate, and try to win it back once things calm
+    // down. A failed attempt doubles the wait, so it never flip-flops.
+    if (real < 0.25) {
+      // Capped, so one hitch cannot pass for a slow GPU.
+      pace += (Math.min(real, 0.06) - pace) * 0.05
+      wait -= real
+      if (pace > 0.024 && quality > 0.5 && wait < patience - 2) {
+        quality = Math.max(0.5, quality - 0.15); patience = Math.min(320, patience * 2); wait = patience; pace = 1 / 60
+        renderer?.setQuality(quality)
+      } else if (wait <= 0 && quality < 1 && pace < 0.018) {
+        quality = Math.min(1, quality + 0.15); wait = patience
+        renderer?.setQuality(quality)
+      }
+    }
 
     const first = Math.ceil(origin / tickUsd) * tickUsd
     renderer?.draw({
