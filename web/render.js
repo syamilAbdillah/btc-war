@@ -1,127 +1,5 @@
-import { fighterMesh, drawAtlas, streetMesh, CELL, FONT } from './scene.js'
-
-const HEAD = `#version 300 es
-precision highp float;precision highp int;precision highp sampler2DShadow;
-`
-const LIGHT = `
-uniform sampler2DShadow uShadow;uniform mat4 uSunVP;uniform vec3 uEye;uniform float uFog;
-const vec3 SUN=vec3(-.46,.62,.635);
-vec3 lin(vec3 c){return c*c;}
-float shade(vec3 w,vec3 n){
-  vec4 s=uSunVP*vec4(w+n*.06,1.);vec3 p=s.xyz*.5+.5;
-  if(p.x<0.||p.x>1.||p.y<0.||p.y>1.)return 1.;
-  float a=0.;for(int i=0;i<4;i++)a+=texture(uShadow,vec3(p.xy+(vec2(i&1,i>>1)-.5)*.0009,p.z-.0012));
-  return a*.25;}
-vec3 lit(vec3 c,vec3 w,vec3 n){
-  float d=max(dot(n,SUN),0.)*shade(w,n);
-  vec3 sky=mix(vec3(.34,.24,.22),vec3(.42,.46,.62),n.y*.5+.5);
-  vec3 o=c*(sky+vec3(1.75,1.28,.82)*d);
-  float f=smoothstep(uFog+4.,uFog+62.,distance(w,uEye))*.86;
-  o=mix(o,vec3(.98,.60,.40),f);
-  o=o/(1.+o*.22);return sqrt(clamp(o,0.,1.));}
-`
-const FIGHTER_POSE = `
-layout(location=0)in vec3 aP;layout(location=1)in vec3 aN;layout(location=2)in vec3 aTag;
-layout(location=3)in vec4 i0;layout(location=4)in vec4 i1;layout(location=5)in vec4 i2;
-vec3 P,N;
-void rot(float a,float py){float c=cos(a),s=sin(a);P.y-=py;P.xy=mat2(c,s,-s,c)*P.xy;P.y+=py;N.xy=mat2(c,s,-s,c)*N.xy;}
-float swing(float t){return t<.38?mix(1.3,2.9,smoothstep(0.,.38,t)):t<.54?mix(2.9,.35,(t-.38)/.16):mix(.35,1.3,smoothstep(.54,1.,t));}
-void pose(){
-  float state=i1.x,ph=i1.y,t=i1.z,seed=i2.y,run=smoothstep(.35,3.2,i2.w);
-  int bone=int(aTag.x+.5),v=int(aTag.z+.5);
-  P=aP;N=aN;
-  int hat=int(fract(seed*7.13)*6.),wpn=4+int(fract(seed*13.7)*5.);bool sarung=fract(seed*23.9)<.28;
-  bool worn=v==0||(v<=3&&v==hat)||(v>=4&&v<=7&&v==wpn)||(v==8&&sarung);
-  if(!worn||state<.5){P=vec3(0.,-50.,0.);return;}
-  float step_=sin(ph*2.4),up=cos(ph*2.4),idle=sin(ph*3.+seed*20.);
-  float sgn=(bone&1)==1?1.:-1.;
-  if(bone==4||bone==5)rot(-max(0.,-sgn*up)*1.35*run-.06,.45);
-  if(bone>=2&&bone<=5)rot(sgn*step_*.95*run+sgn*.16*(1.-run),.86);
-  if(bone>=6){
-    float sh=-sgn*step_*1.*run+.25,el=.7+.5*run;
-    if(sgn>0.){sh=1.3+idle*.28;el=.55;}
-    else if(run<.4&&fract(seed*31.)<.4){sh=2.5+idle*.35;el=.3;}
-    if(state>1.5&&state<2.5&&sgn>0.){sh=swing(t);el=.45;}
-    if(state>4.5&&sgn<0.){sh=swing(t);el=.4;}
-    if(state>2.5&&state<4.5){sh=2.6+sin(ph*5.+sgn)*.4;el=.2;}
-    if(bone>=8)rot(el,1.06);
-    rot(sh,1.36);
-  }
-  float lean=-.05-run*.24;
-  if(state>1.5&&state<2.5)lean-=(t>.38&&t<.75)?.32:-.12;
-  if(bone<2||bone>5)rot(lean,.86);
-  if(state>2.5&&state<3.5){
-    rot(1.5*smoothstep(0.,.13,t),.1);
-    P.y+=.12+sin(clamp(t/.13,0.,1.)*3.14)*.35-smoothstep(.86,1.,t)*.7;
-  }else P.y+=abs(up)*.07*run+max(0.,idle)*.05*(1.-run);
-  float a=i0.w,c=cos(a),s=sin(a);
-  P.xz=vec2(P.x*c+P.z*s,-P.x*s+P.z*c);N.xz=vec2(N.x*c+N.z*s,-N.x*s+N.z*c);
-  P=P*i1.w+i0.xyz;
-}`
-const S = {
-  fighter: [HEAD + 'uniform mat4 uVP;out vec3 vW,vN;flat out vec3 vC;' + FIGHTER_POSE + `
-vec3 pick(vec3 a,vec3 b,vec3 c,float h){return h<.33?a:h<.66?b:c;}
-void main(){pose();vW=P;vN=N;
-  int m=int(aTag.y+.5);float h=fract(i2.y*41.7),q=fract(i2.y*77.3);bool buy=i2.x>0.;
-  vec3 team=buy?mix(vec3(.02,.50,.25),vec3(.16,.78,.38),h):mix(vec3(.74,.07,.08),vec3(.96,.24,.15),h);
-  vec3 c=mix(vec3(.80,.55,.38),vec3(.52,.32,.21),q);
-  if(m==1)c=team;
-  if(m==2)c=pick(vec3(.20,.27,.40),vec3(.25,.23,.24),vec3(.52,.45,.34),q);
-  if(m==3)c=vec3(.10,.08,.08);
-  if(m==4)c=vec3(.80,.66,.32);
-  if(m==5)c=mix(team,vec3(.95,.90,.78),step(.5,fract(aP.y*7.+aP.x*3.))*.55);
-  if(m==6)c=buy?vec3(.75,1.,.55):vec3(1.,.86,.35);
-  if(m==7)c=vec3(.16,.15,.17);
-  if(m==8)c=pick(vec3(.93,.93,.9),team*.8,vec3(.12,.12,.15),h);
-  if(m==9)c=vec3(.88,.72,.42);
-  if(m==10)c=vec3(.72,.74,.77);
-  vC=c;gl_Position=uVP*vec4(P,1.);}`,
-    HEAD + LIGHT + `in vec3 vW,vN;flat in vec3 vC;out vec4 o;
-void main(){vec3 n=normalize(vN);float r=pow(1.-max(dot(n,normalize(uEye-vW)),0.),3.);
-o=vec4(lit(lin(vC)*mix(.55,1.,smoothstep(0.,.9,vW.y))+r*vec3(.10,.07,.05),vW,n),1.);}`],
-  fighterShadow: [HEAD + 'uniform mat4 uVP;' + FIGHTER_POSE + 'void main(){pose();gl_Position=uVP*vec4(P,1.);}', HEAD + 'void main(){}'],
-  solid: [HEAD + `layout(location=0)in vec3 aP;layout(location=1)in vec3 aN;layout(location=2)in vec3 aC;layout(location=3)in vec2 aU;
-uniform mat4 uVP;uniform float uX;out vec3 vW,vN,vC;out vec2 vU;
-void main(){vW=aP+vec3(uX,0.,0.);vN=aN;vC=aC;vU=aU;gl_Position=uVP*vec4(vW,1.);}`,
-    HEAD + LIGHT + `in vec3 vW,vN,vC;in vec2 vU;uniform sampler2D uTex;out vec4 o;
-void main(){vec3 c=vC;float a=1.;if(vU.x>=0.){vec4 t=texture(uTex,vU);c*=t.rgb;a=t.a;}
-vec3 n=normalize(vN);if(dot(n,uEye-vW)<0.)n=-n;o=vec4(lit(lin(c),vW,n),a);}`],
-  solidShadow: [HEAD + `layout(location=0)in vec3 aP;uniform mat4 uVP;uniform float uX;void main(){gl_Position=uVP*vec4(aP+vec3(uX,0.,0.),1.);}`, HEAD + 'void main(){}'],
-  road: [HEAD + `uniform mat4 uVP;uniform vec3 uEye;out vec3 vW;
-void main(){vec2 q=vec2(gl_VertexID&1,gl_VertexID>>1);vW=vec3(uEye.x+(q.x-.5)*260.,0.,mix(24.,-60.,q.y));gl_Position=uVP*vec4(vW,1.);}`,
-    HEAD + LIGHT + `in vec3 vW;out vec4 o;uniform float uFront,uTime,uTick,uTick0,uAgo;
-float h2(vec2 p){return fract(sin(dot(p,vec2(12.98,78.23)))*43758.5);}
-float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h2(i),h2(i+vec2(1,0)),f.x),mix(h2(i+vec2(0,1)),h2(i+1.),f.x),f.y);}
-void main(){
-  vec2 p=vW.xz;float n=ns(p*.35)*.6+ns(p*2.)*.25+ns(p*9.)*.15;
-  float walk=step(7.2,-p.y)+step(9.3,p.y);
-  vec3 c=mix(vec3(.30,.27,.27),vec3(.44,.39,.36),n);
-  c=mix(c,vec3(.66,.58,.48)*(.85+.2*n)*(1.-.25*step(.94,fract(p.x))),min(walk,1.));
-  c*=1.-.55*(step(7.,abs(p.y))*step(abs(p.y),7.25));
-  float road=1.-min(walk,1.),line=uFront+sin(p.y*.62+uTime*.35)*.9+sin(p.y*1.7-uTime*.5)*.35;
-  float s=(p.x-line);
-  c=mix(c,s<0.?vec3(.10,.44,.26):vec3(.58,.14,.12),road*.42*exp(-abs(s)*.045));
-  c=mix(c,vec3(1.,.90,.62),road*(1.-smoothstep(.05,.24+.1*n,abs(s)))*.8);
-  float w=fwidth(p.x),t=abs(fract((p.x-uTick0)/uTick+.5)-.5)*uTick;
-  c=mix(c,vec3(.93,.91,.85),road*step(p.y,7.)*(1.-smoothstep(.05,.05+w*1.5,t))*(.45+.4*n));
-  c=mix(c,vec3(1.,.80,.12),road*(1.-smoothstep(.14,.14+w*1.5,abs(p.x-uAgo)))*step(p.y,7.)*step(.35,fract(p.y*.8)));
-  o=vec4(lit(lin(c),vW,vec3(0.,1.,0.)),1.);}`],
-  sprite: [HEAD + `layout(location=0)in vec4 a0;layout(location=1)in vec4 a1;uniform mat4 uVP;uniform vec3 uRight,uUp;out vec2 vU;out float vA;
-void main(){int k=int(a0.w);vec2 q=vec2(gl_VertexID&1,gl_VertexID>>1);
-  if(k==0){gl_Position=vec4(2.,2.,2.,1.);return;}
-  vec2 s=vec2(.34);float r=0.,L=a1.w;vA=1.;vec4 uv;
-  if(k<4){uv=vec4(float(k-1)*128.,768.,128.,128.);r=(a0.x+a0.y)*2.4;
-    if(k==1){s=vec2(.5+(1.-L)*1.3);vA=L*.75;r=0.;}if(k==3)s=vec2(.5);}
-  else{int w=k-4;uv=vec4(float(w&1)*512.,512.+float(w>>1)*128.,512.,128.);
-    s=vec2(2.5,.62)*(.7+.5*smoothstep(1.,.86,L));vA=smoothstep(0.,.3,L);r=float(w)*.09-.13;}
-  vec2 c=(q-.5)*s;c=mat2(cos(r),sin(r),-sin(r),cos(r))*c;
-  vU=(uv.xy+vec2(q.x,1.-q.y)*(uv.zw-4.)+2.)/1024.;
-  gl_Position=uVP*vec4(a0.xyz+uRight*c.x+uUp*c.y,1.);}`,
-    HEAD + 'in vec2 vU;in float vA;uniform sampler2D uTex;out vec4 o;void main(){o=texture(uTex,vU);o.a*=vA;if(o.a<.01)discard;}'],
-  sky: [HEAD + 'out vec2 v;void main(){v=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);gl_Position=vec4(v,.9999,1.);}',
-    HEAD + `in vec2 v;out vec4 o;void main(){float y=v.y;vec3 c=mix(vec3(.99,.77,.55),vec3(.93,.55,.42),smoothstep(.2,.55,y));
-c=mix(c,vec3(.36,.36,.55),smoothstep(.5,1.15,y));o=vec4(c,1.);}`],
-}
+import { fighterMesh, drawAtlas, streetMesh, CELL, FONT, VERTEX } from './scene.js'
+import { SHADERS } from './shaders.js'
 
 // ---- Column-major matrices
 const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o }
@@ -135,27 +13,37 @@ function lookAt(e, t) {
   return { m: new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, e), -dot(y, e), -dot(z, e), 1]), x, y }
 }
 
+const UNIT = 16, INSTANCE = 12, SHADOW = 2048, SKIN = 512, LAYERS = 7
+const FOV = 0.62
+// What a fighter wears comes from its seed, so it needs no storage.
+const HATS = ['', 'hat1', '', 'hat3', 'hat2', '', 'hat4', '']
+const ARMS = ['arm4', 'arm5', 'arm6', 'arm7', '']
+const PARTS = ['body0', 'body1', 'hat1', 'hat2', 'hat3', 'hat4', 'arm4', 'arm5', 'arm6', 'arm7', 'sarung']
+const fract = x => x - Math.floor(x)
+
 export function createRenderer(canvas, unitCount, partCount) {
-  const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' })
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' })
   if (!gl) return null
+  // Start every compile before asking about any, so the driver can run them in parallel.
   const programs = {}
-  for (const [name, [vs, fs]] of Object.entries(S)) {
+  for (const [name, sources] of Object.entries(SHADERS)) {
     const p = gl.createProgram()
-    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-      const s = gl.createShader(type)
-      gl.shaderSource(s, src); gl.compileShader(s)
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw Error(name + ': ' + gl.getShaderInfoLog(s))
-      gl.attachShader(p, s)
-    }
+    const shaders = sources.map((src, i) => {
+      const s = gl.createShader(i ? gl.FRAGMENT_SHADER : gl.VERTEX_SHADER)
+      gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(p, s)
+      return s
+    })
     gl.linkProgram(p)
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw Error(name + ': ' + gl.getProgramInfoLog(p))
-    const u = {}
-    for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const { name: k } = gl.getActiveUniform(p, i); u[k] = gl.getUniformLocation(p, k) }
-    programs[name] = { p, u }
+    programs[name] = { p, shaders, u: {} }
   }
-  const buffer = (data, usage = gl.STATIC_DRAW) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, usage); return b }
-  const attribs = (sizes, stride, first = 0, divisor = 0) => sizes.reduce((at, n, i) => {
-    gl.enableVertexAttribArray(first + i); gl.vertexAttribPointer(first + i, n, gl.FLOAT, false, stride * 4, at * 4); gl.vertexAttribDivisor(first + i, divisor)
+  for (const [name, { p, shaders, u }] of Object.entries(programs)) {
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw Error(name + ': ' + (shaders.map(s => gl.getShaderInfoLog(s)).join('') || gl.getProgramInfoLog(p)))
+    for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const { name: k } = gl.getActiveUniform(p, i); u[k.replace('[0]', '')] = gl.getUniformLocation(p, k) }
+  }
+
+  const buffer = (data, usage = gl.STATIC_DRAW, target = gl.ARRAY_BUFFER) => { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, usage); return b }
+  const attribs = (sizes, stride, first = 0, divisor = 0, base = 0) => sizes.reduce((at, n, i) => {
+    gl.enableVertexAttribArray(first + i); gl.vertexAttribPointer(first + i, n, gl.FLOAT, false, stride * 4, base + at * 4); gl.vertexAttribDivisor(first + i, divisor)
     return at + n
   }, 0)
   const vao = build => { const v = gl.createVertexArray(); gl.bindVertexArray(v); const b = build(); gl.bindVertexArray(null); return [v, b] }
@@ -169,32 +57,52 @@ export function createRenderer(canvas, unitCount, partCount) {
   }
 
   const atlas = drawAtlas(), street = streetMesh(atlas.rect), fighter = fighterMesh()
-  const [fighterVAO, unitBuffer] = vao(() => {
-    buffer(fighter); attribs([3, 3, 3], 9)
-    const b = buffer(unitCount * 64, gl.DYNAMIC_DRAW); attribs([4, 4, 4], 16, 3, 1); return b
+  const staging = new Float32Array(unitCount * 4 * INSTANCE)
+  const [fighterVAO, instanceBuffer] = vao(() => {
+    buffer(fighter.data); buffer(fighter.index, gl.STATIC_DRAW, gl.ELEMENT_ARRAY_BUFFER)
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, VERTEX, 0)
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.BYTE, true, VERTEX, 12)
+    gl.enableVertexAttribArray(2); gl.vertexAttribIPointer(2, 2, gl.UNSIGNED_BYTE, VERTEX, 16)
+    const b = buffer(staging.byteLength, gl.DYNAMIC_DRAW); attribs([4, 4, 4], INSTANCE, 3, 1); return b
   })
   const [streetVAO] = vao(() => { buffer(street.data); attribs([3, 3, 3, 2], 11) })
-  const FLAG_SEGMENTS = 10, loose = new Float32Array(11 * 6 * 200)
-  const [looseVAO, looseBuffer] = vao(() => { const b = buffer(loose.byteLength, gl.DYNAMIC_DRAW); attribs([3, 3, 3, 2], 11); return b })
+  const flagMesh = []
+  for (let i = 0; i < 6; i++) { const a = i / 6 * 6.2832, b = (i + 1) / 6 * 6.2832; flagMesh.push(a, 0, 0, b, 0, 0, b, 1, 0, a, 0, 0, b, 1, 0, a, 1, 0) }
+  for (let i = 0; i < 20; i++) for (let j = 0; j < 3; j++) { const [a, b, c, d] = [i / 20, (i + 1) / 20, j / 3, (j + 1) / 3]; flagMesh.push(a, c, 1, b, c, 1, b, d, 1, a, c, 1, b, d, 1, a, d, 1) }
+  const [flagVAO] = vao(() => { buffer(new Float32Array(flagMesh)); attribs([3], 3) })
   const [spriteVAO, partBuffer] = vao(() => { const b = buffer(partCount * 32, gl.DYNAMIC_DRAW); attribs([4, 4], 8, 0, 1); return b })
   const [emptyVAO] = vao(() => {})
   texture(atlas.canvas, 0)
+
+  // Surface textures are drawn by the GPU once: nothing to download, no noise per frame.
+  const skins = gl.createTexture()
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D_ARRAY, skins)
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 10, gl.RGBA8, SKIN, SKIN, LAYERS)
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+  const aniso = gl.getExtension('EXT_texture_filter_anisotropic')
+  if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 4)
+  const target = gl.createFramebuffer()
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target); gl.viewport(0, 0, SKIN, SKIN)
+  gl.useProgram(programs.bake.p); gl.bindVertexArray(emptyVAO)
+  for (let i = 0; i < LAYERS; i++) {
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, skins, 0, i)
+    gl.uniform1i(programs.bake.u.uLayer, i); gl.drawArrays(gl.TRIANGLES, 0, 3)
+  }
+  gl.generateMipmap(gl.TEXTURE_2D_ARRAY); gl.deleteFramebuffer(target)
 
   // Painted price labels: one row per visible tick, last row for the marker.
   const paint = document.createElement('canvas'); paint.width = 512; paint.height = 1024
   const ink = paint.getContext('2d'), painted = []
   const paintTexture = texture(paint, 1)
+  let fresh = false
   function label(row, text, color) {
     if (painted[row] === text) return
-    painted[row] = text
+    painted[row] = text; fresh = true
     ink.clearRect(0, row * 128, 512, 128)
     ink.font = `92px ${FONT}`; ink.textAlign = 'center'; ink.textBaseline = 'middle'; ink.fillStyle = color
     ink.fillText(text, 256, row * 128 + 68, 490)
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, paintTexture)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, paint); gl.generateMipmap(gl.TEXTURE_2D)
   }
 
-  const SHADOW = 2048
   const depth = gl.createTexture()
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, depth)
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADOW, SHADOW)
@@ -203,47 +111,111 @@ export function createRenderer(canvas, unitCount, partCount) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadowTarget)
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0)
 
-  function quads(list) {
-    let n = 0
-    for (const { p, normal, color, uv } of list) for (const i of [0, 1, 2, 0, 2, 3]) { loose.set(p[i], n); loose.set(normal, n + 3); loose.set(color, n + 6); loose.set(uv ? uv[i] : [-1, -1], n + 9); n += 11 }
-    gl.bindBuffer(gl.ARRAY_BUFFER, looseBuffer); gl.bufferSubData(gl.ARRAY_BUFFER, 0, loose, 0, n)
-    return n / 11
+  // Samplers never move, so they are set once.
+  for (const { p, u } of Object.values(programs)) {
+    gl.useProgram(p)
+    if (u.uTex) gl.uniform1i(u.uTex, p === programs.decal.p ? 1 : 0)
+    if (u.uShadow) gl.uniform1i(u.uShadow, 2)
+    if (u.uSkin) gl.uniform1i(u.uSkin, 3)
   }
-  function flags(front, time, out) {
-    const white = [1, 1, 1], pole = [0.8, 0.66, 0.32]
-    for (const [side, name] of [[-1, 'BUY'], [1, 'SELL']]) for (const [k, back, z] of [[0, 6, -3.5], [1, 10.5, 1.5], [2, 15, -5]]) {
-      const x = front + side * back + Math.sin(time * 0.7 + k * 2) * 0.4, lift = Math.sin(time * 2.3 + k) * 0.12
-      const bottom = 1.2, top = 5.3 + lift, W = 4.4, r = atlas.rect[name]
-      out.push({ p: [[x - 0.05, bottom, z], [x + 0.05, bottom, z], [x + 0.05, top, z], [x - 0.05, top, z]], normal: [0, 0, 1], color: pole })
-      const at = t => [x + t * W, Math.sin(time * 5 - t * 6 + k) * 0.13 * t, z + Math.sin(time * 4.2 - t * 5.5 + k * 2) * 0.45 * t]
-      for (let i = 0; i < FLAG_SEGMENTS; i++) {
-        const a = i / FLAG_SEGMENTS, b = (i + 1) / FLAG_SEGMENTS, A = at(a), B = at(b), u = t => r[0] + (r[2] - r[0]) * t
-        const slope = (B[2] - A[2]) / (B[0] - A[0]), l = Math.hypot(slope, 1)
-        out.push({ p: [[A[0], top - 1.15 + A[1], A[2]], [B[0], top - 1.15 + B[1], B[2]], [B[0], top + B[1], B[2]], [A[0], top + A[1], A[2]]], normal: [-slope / l, 0, 1 / l], color: white, uv: [[u(a), r[3]], [u(b), r[3]], [u(b), r[1]], [u(a), r[1]]] })
+
+  // Sort visible fighters into one run per mesh part: only what is worn is drawn.
+  const lists = Object.fromEntries(PARTS.map(k => [k, { ids: new Uint16Array(unitCount), n: 0, at: 0 }]))
+  const ROWS = 40, rows = new Uint8Array(unitCount), order = new Uint16Array(unitCount), rowStart = new Uint16Array(ROWS + 1)
+  const rowOf = (units, i) => Math.min(ROWS - 1, Math.max(0, Math.floor((8 - units[i * UNIT + 2]) * 2.5)))
+  function collect(units, vp, near) {
+    for (const k of PARTS) lists[k].n = 0
+    const put = (k, i) => { const l = lists[k]; l.ids[l.n++] = i }
+    // Nearest rows first, so bodies in front spare the GPU the ones behind them.
+    // Yaw stays under 35 degrees, so across the street is always depth.
+    rowStart.fill(0)
+    for (let i = 0; i < unitCount; i++) { const r = rowOf(units, i); rows[i] = r; rowStart[r + 1]++ }
+    for (let r = 0; r < ROWS; r++) rowStart[r + 1] += rowStart[r]
+    for (let i = 0; i < unitCount; i++) order[rowStart[rows[i]]++] = i
+    for (let e = 0; e < unitCount; e++) {
+      const i = order[e], o = i * UNIT
+      if (units[o + 4] < 0.5) continue
+      const x = units[o], z = units[o + 2], size = units[o + 7]
+      const w = vp[3] * x + vp[7] + vp[11] * z + vp[15], cx = vp[0] * x + vp[4] + vp[8] * z + vp[12]
+      // The margin keeps shadows that fall into view.
+      if (w < 0.5 || Math.abs(cx) > w + 5 * size) continue
+      const seed = units[o + 9]
+      put(w < near * size ? 'body0' : 'body1', i)
+      const hat = HATS[Math.floor(fract(seed * 7.13) * HATS.length)], arm = ARMS[Math.floor(fract(seed * 13.7) * ARMS.length)]
+      if (hat) put(hat, i)
+      if (arm) put(arm, i)
+      if (fract(seed * 23.9) < 0.18) put('sarung', i)
+    }
+    let n = 0
+    for (const k of PARTS) {
+      const l = lists[k]
+      l.at = n
+      for (let j = 0; j < l.n; j++, n++) {
+        const o = l.ids[j] * UNIT, q = n * INSTANCE
+        for (let c = 0; c < INSTANCE; c++) staging[q + c] = units[o + c]
+        // Slot 10 is health to the battle; the pose wants speed along the facing.
+        staging[q + 10] = units[o + 12] * Math.cos(units[o + 3]) - units[o + 13] * Math.sin(units[o + 3])
       }
     }
+    gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer); gl.bufferSubData(gl.ARRAY_BUFFER, 0, staging, 0, n * INSTANCE)
+  }
+  function crowd(shadow) {
+    gl.bindVertexArray(fighterVAO); gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer)
+    const run = (part, at, n) => {
+      if (!n) return
+      attribs([4, 4, 4], INSTANCE, 3, 1, at * INSTANCE * 4)
+      gl.drawElementsInstanced(gl.TRIANGLES, fighter.ranges[part][1], gl.UNSIGNED_SHORT, fighter.ranges[part][0] * 2, n)
+    }
+    // Shadows always use the light body; both body runs sit next to each other.
+    if (shadow) run('body1', 0, lists.body0.n + lists.body1.n)
+    for (const k of PARTS) if (!shadow || !k.startsWith('body')) run(k, lists[k].at, lists[k].n)
+  }
+
+  // Two samples per pixel look like the browser's usual four and cost far less,
+  // but only an offscreen target lets us choose.
+  const samples = Math.min(2, gl.getParameter(gl.MAX_SAMPLES))
+  const scene = gl.createFramebuffer(), stores = [[gl.RGB8, gl.COLOR_ATTACHMENT0], [gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT]].map(([format, at]) => ({ format, at, store: gl.createRenderbuffer() }))
+  let sized = false
+  function resize(w, h) {
+    canvas.width = w; canvas.height = h; sized = true
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene)
+    for (const { format, at, store } of stores) {
+      gl.bindRenderbuffer(gl.RENDERBUFFER, store)
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h)
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, store)
+    }
+  }
+  function present(w, h) {
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null)
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST)
+    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT])
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   }
 
   let quality = 1
+  const marks = new Float32Array(16)
   function draw(view) {
     const { units, parts, front, time, tick, ago, shake, yaw, zoom, cameraX, hasPrice } = view
-    const ratio = Math.min(devicePixelRatio || 1, 1.75) * quality
+    const ratio = Math.min(devicePixelRatio || 1, 1.5) * quality
     const w = Math.max(1, Math.round(canvas.clientWidth * ratio)), h = Math.max(1, Math.round(canvas.clientHeight * ratio))
-    if (canvas.width !== w || canvas.height !== h) canvas.width = w, canvas.height = h
-    const aspect = w / h, fov = 0.62
-    const distance = Math.min(56, Math.max(27, 8 / (Math.tan(fov / 2) * aspect))) * zoom
+    if (canvas.width !== w || canvas.height !== h || !sized) resize(w, h)
+    const aspect = w / h, lens = Math.tan(FOV / 2)
+    const distance = Math.min(56, Math.max(27, 8 / (lens * aspect))) * zoom
     // Portrait screens look down more steeply, so the street fills the height.
-    const pitch = 0.3 + 0.38 * Math.min(1, Math.max(0, (1.2 - aspect) / 0.6))
-    const target = [cameraX, 2.4, 0]
+    const pitch = 0.27 + 0.41 * Math.min(1, Math.max(0, (1.2 - aspect) / 0.6))
     const eye = [
       cameraX + Math.sin(yaw) * Math.cos(pitch) * distance + Math.sin(time * 31) * shake,
       2.4 + Math.sin(pitch) * distance + Math.sin(time * 37) * shake,
       Math.cos(yaw) * Math.cos(pitch) * distance,
     ]
-    const cam = lookAt(eye, target), vp = mul(perspective(fov, aspect, 1, 220), cam.m)
-    const sun = lookAt([cameraX - 0.46 * 50, 0.62 * 50, 0.635 * 50], [cameraX, 0, 0]), sunVP = mul(ortho(33, 17, 5, 100), sun.m)
+    const cam = lookAt(eye, [cameraX, 2.4, 0]), vp = mul(perspective(FOV, aspect, 1, 220), cam.m)
+    const sun = lookAt([cameraX - 0.721 * 50, 0.551 * 50, 0.421 * 50], [cameraX, 0, 0])
+    // Whole-texel steps keep shadow edges still while the camera glides.
+    for (const [k, half] of [[12, 34], [13, 17]]) { const texel = half * 2 / SHADOW; sun.m[k] = Math.round(sun.m[k] / texel) * texel }
+    const sunVP = mul(ortho(34, 17, 5, 110), sun.m)
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, unitBuffer); gl.bufferSubData(gl.ARRAY_BUFFER, 0, units)
+    // Full detail for the front rows, or for everyone when zoomed in.
+    collect(units, vp, Math.min(1.75 * h / (2 * lens) / 75, 26))
     gl.bindBuffer(gl.ARRAY_BUFFER, partBuffer); gl.bufferSubData(gl.ARRAY_BUFFER, 0, parts)
 
     const use = (name, matrix) => {
@@ -253,67 +225,80 @@ export function createRenderer(canvas, unitCount, partCount) {
       if (u.uSunVP) gl.uniformMatrix4fv(u.uSunVP, false, sunVP)
       if (u.uEye) gl.uniform3fv(u.uEye, eye)
       if (u.uFog) gl.uniform1f(u.uFog, distance)
-      if (u.uShadow) gl.uniform1i(u.uShadow, 2)
+      if (u.uTime) gl.uniform1f(u.uTime, time)
+      if (u.uFront) gl.uniform1f(u.uFront, front)
+      if (u.uRight) { gl.uniform3fv(u.uRight, cam.x); gl.uniform3fv(u.uUp, cam.y) }
       return u
     }
-    const cells = (u, detail) => {
-      gl.bindVertexArray(streetVAO)
-      const part = (name, x) => { gl.uniform1f(u.uX, x); gl.drawArrays(gl.TRIANGLES, ...street.ranges[name]) }
-      const reach = Math.ceil((distance * Math.tan(fov / 2) * aspect * 1.7 + 14) / CELL), mid = Math.floor(cameraX / CELL)
-      for (let i = mid - reach; i <= mid + reach; i++) {
-        // Consecutive steps coprime with 6, so neighbours never repeat.
-        part('house' + (((i * 5) % 6 + 6) % 6), i * CELL)
-        if (i % 2 === 0) part('pole', i * CELL)
-        if (detail) {
-          if (street.hash(i) > 0.45) part('tree', i * CELL + 3)
-          if (i % 6 === 0) part('skyline', i * CELL)
-          if (street.hash(i + 70) > 0.6) part('near', i * CELL)
-        }
-      }
+    // Half the street width in view at depth z, so far layers are kept and near ones cut.
+    const wide = z => (Math.cos(pitch) * distance - z) * lens * aspect * (1 + Math.abs(yaw) * 1.6)
+    const centre = z => cameraX + z * Math.tan(yaw)
+    const each = (u, z, extent, body) => {
+      const a = Math.floor((centre(z) - wide(z) - extent) / CELL), b = Math.ceil((centre(z) + wide(z)) / CELL)
+      for (let i = a; i <= b; i++) body(i, (name, x) => { gl.uniform1f(u.uX, x); gl.drawArrays(gl.TRIANGLES, ...street.ranges[name]) })
     }
+    // Consecutive steps coprime with 6, so neighbours never repeat.
+    const houses = u => {
+      gl.bindVertexArray(streetVAO)
+      each(u, -11, CELL, (i, part) => part('house' + (((i * 5) % 6 + 6) % 6), i * CELL))
+      each(u, -7, CELL * 2, (i, part) => { if (i % 2 === 0) part('pole', i * CELL) })
+    }
+    const flags = () => { if (hasPrice) { gl.bindVertexArray(flagVAO); gl.drawArraysInstanced(gl.TRIANGLES, 0, flagMesh.length / 3, 6) } }
 
-    gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(true)
+    gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(true); gl.enable(gl.CULL_FACE)
     gl.bindFramebuffer(gl.FRAMEBUFFER, shadowTarget); gl.viewport(0, 0, SHADOW, SHADOW); gl.clear(gl.DEPTH_BUFFER_BIT)
-    use('fighterShadow', sunVP)
-    gl.bindVertexArray(fighterVAO); gl.drawArraysInstanced(gl.TRIANGLES, 0, fighter.length / 9, unitCount)
-    cells(use('solidShadow', sunVP), false)
+    use('fighterShadow', sunVP); crowd(true)
+    gl.disable(gl.CULL_FACE)
+    houses(use('solidShadow', sunVP))
+    use('flagShadow', sunVP); flags()
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
-    use('fighter', vp)
-    gl.bindVertexArray(fighterVAO); gl.drawArraysInstanced(gl.TRIANGLES, 0, fighter.length / 9, unitCount)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene); gl.viewport(0, 0, w, h); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+    gl.enable(gl.CULL_FACE)
+    use('fighter', vp); crowd(false)
+    gl.disable(gl.CULL_FACE)
+    use('flag', vp); flags()
     let u = use('solid', vp)
-    gl.uniform1i(u.uTex, 0)
-    cells(u, true)
-    const banners = []
-    if (hasPrice) flags(front, time, banners)
-    gl.bindVertexArray(looseVAO); gl.uniform1f(u.uX, 0); gl.drawArrays(gl.TRIANGLES, 0, quads(banners))
+    houses(u)
+    each(u, 11, CELL, (i, part) => { if (street.hash(i + 70) > 0.6) part('near', i * CELL) })
+    each(u, -44, CELL * 6, (i, part) => { if (i % 6 === 0) part('skyline', i * CELL) })
 
     u = use('road', vp)
-    gl.uniform1f(u.uFront, front); gl.uniform1f(u.uTime, view.simTime)
+    gl.uniform1f(u.uTime, view.simTime)
     gl.uniform1f(u.uTick, hasPrice ? tick.gap : 1e6); gl.uniform1f(u.uTick0, hasPrice ? tick.x0 : 5e5); gl.uniform1f(u.uAgo, hasPrice ? ago : 1e6)
     gl.bindVertexArray(emptyVAO); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
-    use('sky', vp); gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+    u = use('leaves', vp)
+    gl.bindVertexArray(streetVAO)
+    each(u, -16, CELL, (i, part) => { const k = street.hash(i); if (k > 0.4) part(k > 0.72 ? 'tree0' : 'tree1', i * CELL + 3) })
+    u = use('sky', vp)
+    gl.uniform3f(u.uAhead, cameraX - eye[0], 2.4 - eye[1], -eye[2]); gl.uniform2f(u.uLens, lens * aspect * distance, lens * distance)
+    gl.bindVertexArray(emptyVAO); gl.drawArrays(gl.TRIANGLES, 0, 3)
 
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false)
     if (hasPrice) {
-      const decals = []
-      const decal = (row, x) => { const a = row / 8 + 0.003, b = (row + 1) / 8 - 0.003; decals.push({ p: [[x - 2.4, 0.03, 8.75], [x + 2.4, 0.03, 8.75], [x + 2.4, 0.03, 7.35], [x - 2.4, 0.03, 7.35]], normal: [0, 1, 0], color: [1, 1, 1], uv: [[0.01, b], [0.99, b], [0.99, a], [0.01, a]] }) }
       const mid = Math.round((cameraX - tick.x0) / tick.gap)
+      let n = 0
+      const mark = (row, x) => { marks[n * 2] = x; marks[n * 2 + 1] = row; n++ }
       for (let k = mid - 3; k <= mid + 3; k++) {
         const x = tick.x0 + k * tick.gap
         if (Math.abs(x - ago) < 5) continue
         const row = ((k % 7) + 7) % 7
-        label(row, tick.text(k), '#fbf6e8'); decal(row, x)
+        label(row, tick.text(k), '#e9e4d6'); mark(row, x)
       }
-      label(7, '5 MENIT LALU', '#ffd22e'); decal(7, ago)
-      u = use('solid', vp)
-      gl.uniform1i(u.uTex, 1); gl.uniform1f(u.uX, 0)
-      gl.bindVertexArray(looseVAO); gl.drawArrays(gl.TRIANGLES, 0, quads(decals))
+      label(7, '5 MENIT LALU', '#e8b92e'); mark(7, ago)
+      if (fresh) {
+        fresh = false
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, paintTexture)
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, paint); gl.generateMipmap(gl.TEXTURE_2D)
+      }
+      u = use('decal', vp)
+      gl.uniform2fv(u.uMark, marks); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n)
     }
-    u = use('sprite', vp)
-    gl.uniform1i(u.uTex, 0); gl.uniform3fv(u.uRight, cam.x); gl.uniform3fv(u.uUp, cam.y)
+    use('sprite', vp)
     gl.bindVertexArray(spriteVAO); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, partCount)
+    if (hasPrice) { use('haze', vp); gl.bindVertexArray(emptyVAO); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 26) }
     gl.depthMask(true)
+    present(w, h)
   }
   return { draw, setQuality: q => { quality = q } }
 }

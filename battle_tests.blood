@@ -93,3 +93,31 @@ test "short buffers are refused, not trapped" {
     step(mut f.units, mut f.parts, mut small, mut f.g, 0.033)
     assert f.g[G_TIME] == 0.0
 }
+
+test "the fallen get back up" {
+    let f = field(1.0, 0.0)
+    run(mut f, 5)
+    let at: u64 = 0
+    while f.units[at * UNIT + 4] != MARCH { at += 1 }
+    let o = at * UNIT
+    f.units[o + 4] = DOWN
+    f.units[o + 6] = 0.0
+    f.units[o + 10] = 0.0
+    // The recruit that filled the gap may leave again, so allow for one more.
+    f.g[G_WANT_BUY] = 2.0
+    run(mut f, 5)
+    assert fighting(f.units[o + 4])
+    assert f.units[o + 10] > 0.0
+}
+
+test "feet step backwards when pushed back" {
+    let f = field(0.0, 0.0)
+    f.units[4] = MARCH
+    f.units[5] = 3.0
+    f.units[7] = 1.0
+    f.units[8] = 1.0
+    f.units[11] = 1.0
+    f.units[12] = -1.0
+    move_unit(mut f.units, 0, 0.0, 7.0, 0.033)
+    assert f.units[5] < 3.0
+}

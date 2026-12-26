@@ -5,7 +5,7 @@ import { mkdir, unlink } from 'node:fs/promises'
 
 process.chdir(import.meta.dir)
 await mkdir('dist', { recursive: true })
-await $`blood build btc_war --target wasm32-unknown-unknown --emit cdylib --opt z -o dist/battle.wasm`
+await $`blood build btc_war --target wasm32-unknown-unknown --emit cdylib --opt 3 -o dist/battle.wasm`
 const wasm = Buffer.from(await Bun.file('dist/battle.wasm').arrayBuffer()).toString('base64')
 const built = await Bun.build({ entrypoints: ['web/main.js'], minify: true, format: 'esm' })
 if (!built.success) throw new AggregateError(built.logs)

@@ -1,8 +1,9 @@
 import { createFeed, WINDOW } from './feed.js'
 import { createRenderer } from './render.js'
 import { createSound } from './sound.js'
+import { createPacer } from './pace.js'
 
-const UNITS = 1000, PARTS = 384, CELLS = 1122 + UNITS
+const UNITS = 1200, PARTS = 384, CELLS = 1122 + UNITS
 // Indexes into the shared parameters; battle.blood owns the layout.
 const G = { time: 0, front: 1, frontV: 2, wantBuy: 3, wantSell: 4, rageBuy: 5, rageSell: 6, whaleBuy: 7, whaleSell: 8, aliveBuy: 9, aliveSell: 10, hits: 11 }
 const TYPICAL_ARMY = 520, MAX_ARMY = 880
@@ -42,7 +43,7 @@ async function start() {
 
   // Price to street position, fixed once the first history arrives.
   let origin = 0, usdPerUnit = 1, tickUsd = 10, placed = false
-  let front = 0, frontV = 0, cameraX = 0, shake = 0
+  let front = 0, frontV = 0, cameraX = 0, shake = 0, warming = 0
   let buyHeat = 0, sellHeat = 0, whaleSize = 1, wasReady = false
   const xOf = price => (price - origin) / usdPerUnit
 
@@ -131,9 +132,11 @@ async function start() {
     $('sound').textContent = on ? 'Matikan suara' : 'Nyalakan suara'
   }
 
-  let before = performance.now(), slow = 0, quality = 1
+  const due = createPacer(), nobody = new Float32Array(UNITS * 16)
+  let before = performance.now(), quality = 1, pace = 1 / 60, wait = 20, patience = 20
   function frame(now) {
     requestAnimationFrame(frame)
+    if (!due(now)) return
     const real = (now - before) / 1000, dt = Math.min(0.05, real)
     before = now
     const g = battle.g
@@ -154,7 +157,7 @@ async function start() {
         // Arrive mid-brawl instead of on an empty street.
         wasReady = true
         hud()
-        for (let i = 0; i < 420; i++) battle.step(1 / 30)
+        warming = 280
       }
     }
     // Heat is recent taker volume; it sets how hard each side swings.
@@ -165,21 +168,35 @@ async function start() {
     g[G.frontV] = Math.max(-6, Math.min(6, frontV))
     g[G.rageBuy] = 1 - Math.exp(-buyHeat / normal * 0.35)
     g[G.rageSell] = 1 - Math.exp(-sellHeat / normal * 0.35)
-    battle.step(dt)
+    if (warming) {
+      // Fast-forward a few milliseconds at a time, so the page never freezes.
+      const until = performance.now() + 6
+      while (warming && performance.now() < until) { battle.step(0.05); warming-- }
+    } else battle.step(dt)
 
     cameraX += (front - cameraX) * (1 - Math.exp(-dt / 2.6))
     yaw += (yawTo - yaw) * Math.min(1, dt * 8)
     shake *= Math.exp(-dt * 4)
     sound.frame((g[G.aliveBuy] + g[G.aliveSell]) / MAX_ARMY * (0.4 + 0.6 * Math.max(g[G.rageBuy], g[G.rageSell])), g[G.hits])
 
-    // Drop resolution on slow GPUs, once per second at most.
-    if (real < 0.5) slow += real > 0.03 ? 1 : -1
-    if (slow < 0) slow = 0
-    if (slow > 45 && quality > 0.5) { slow = 0; quality -= 0.17; renderer?.setQuality(quality) }
+    // Trade resolution for frame rate, and try to win it back once things calm
+    // down. A failed attempt doubles the wait, so it never flip-flops.
+    if (real < 0.25) {
+      // Capped, so one hitch cannot pass for a slow GPU.
+      pace += (Math.min(real, 0.06) - pace) * 0.05
+      wait -= real
+      if (pace > 0.024 && quality > 0.5 && wait < patience - 2) {
+        quality = Math.max(0.5, quality - 0.15); patience = Math.min(320, patience * 2); wait = patience; pace = 1 / 60
+        renderer?.setQuality(quality)
+      } else if (wait <= 0 && quality < 1 && pace < 0.018) {
+        quality = Math.min(1, quality + 0.15); wait = patience
+        renderer?.setQuality(quality)
+      }
+    }
 
     const first = Math.ceil(origin / tickUsd) * tickUsd
     renderer?.draw({
-      units: battle.units, parts: battle.parts, front, time: now / 1000, simTime: g[G.time], shake, yaw, zoom, cameraX,
+      units: warming ? nobody : battle.units, parts: battle.parts, front, time: now / 1000, simTime: g[G.time], shake, yaw, zoom, cameraX,
       hasPrice: placed, ago: placed ? xOf(feed.priceAgo(300)) : 0,
       tick: { gap: tickUsd / usdPerUnit, x0: xOf(first), text: k => '$' + number(first + k * tickUsd, 0) },
     })
