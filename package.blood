@@ -1,5 +1,6 @@
 Package {
     name: "btc_war"
+    toolchain: "0.0.27"
     version: "0.1.0"
     ffi: Ffi { symbols: ["battle_step"] }
 }
